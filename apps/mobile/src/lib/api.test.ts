@@ -3,7 +3,7 @@
  */
 
 import * as SecureStore from 'expo-secure-store';
-import { triggerRefreshFailure } from '../features/auth/auth-context';
+import { triggerRefreshFailure } from './refresh-callbacks';
 import {
   api,
   ApiError,
@@ -20,13 +20,11 @@ jest.mock('expo-secure-store', () => ({
   deleteItemAsync: jest.fn(),
 }));
 
-// Mock auth-context: the real triggerRefreshFailure is a no-op unless an
-// AuthProvider is mounted (which registers a handler that calls clearTokens).
-// In unit tests we simulate that handler so refresh-failure clears tokens.
-jest.mock('../features/auth/auth-context', () => ({
+// Mock refresh-callbacks
+jest.mock('./refresh-callbacks', () => ({
   triggerRefreshFailure: jest.fn(),
-  registerRefreshFailureHandler: jest.fn(),
-  unregisterRefreshFailureHandler: jest.fn(),
+  registerRefreshFailureCallback: jest.fn(),
+  unregisterRefreshFailureCallback: jest.fn(),
 }));
 
 // Mock fetch
@@ -43,14 +41,14 @@ describe('tokenStorage', () => {
     const token = await tokenStorage.getAccessToken();
 
     expect(token).toBe('access_token_123');
-    expect(SecureStore.getItemAsync).toHaveBeenCalledWith('tapsync_access_token');
+    expect(SecureStore.getItemAsync).toHaveBeenCalledWith('tapsync_accessToken');
   });
 
   it('should set access token in secure store', async () => {
     await tokenStorage.setAccessToken('new_access_token');
 
     expect(SecureStore.setItemAsync).toHaveBeenCalledWith(
-      'tapsync_access_token',
+      'tapsync_accessToken',
       'new_access_token',
     );
   });
@@ -61,14 +59,14 @@ describe('tokenStorage', () => {
     const token = await tokenStorage.getRefreshToken();
 
     expect(token).toBe('refresh_token_123');
-    expect(SecureStore.getItemAsync).toHaveBeenCalledWith('tapsync_refresh_token');
+    expect(SecureStore.getItemAsync).toHaveBeenCalledWith('tapsync_refreshToken');
   });
 
   it('should set refresh token in secure store', async () => {
     await tokenStorage.setRefreshToken('new_refresh_token');
 
     expect(SecureStore.setItemAsync).toHaveBeenCalledWith(
-      'tapsync_refresh_token',
+      'tapsync_refreshToken',
       'new_refresh_token',
     );
   });
@@ -77,11 +75,11 @@ describe('tokenStorage', () => {
     await tokenStorage.setTokens('access_123', 'refresh_456');
 
     expect(SecureStore.setItemAsync).toHaveBeenCalledWith(
-      'tapsync_access_token',
+      'tapsync_accessToken',
       'access_123',
     );
     expect(SecureStore.setItemAsync).toHaveBeenCalledWith(
-      'tapsync_refresh_token',
+      'tapsync_refreshToken',
       'refresh_456',
     );
   });
@@ -89,8 +87,8 @@ describe('tokenStorage', () => {
   it('should clear all tokens', async () => {
     await tokenStorage.clearTokens();
 
-    expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith('tapsync_access_token');
-    expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith('tapsync_refresh_token');
+    expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith('tapsync_accessToken');
+    expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith('tapsync_refreshToken');
   });
 });
 
@@ -184,16 +182,16 @@ describe('apiRequest', () => {
     expect(result).toEqual({ data: 'success' });
     expect(mockFetch).toHaveBeenCalledTimes(3);
     expect(SecureStore.setItemAsync).toHaveBeenCalledWith(
-      'tapsync_access_token',
+      'tapsync_accessToken',
       'new_access_token',
     );
     expect(SecureStore.setItemAsync).toHaveBeenCalledWith(
-      'tapsync_refresh_token',
+      'tapsync_refreshToken',
       'new_refresh_token',
     );
   });
 
-  it('should throw ApiError on failed refresh', async () => {
+  it('should trigger refresh failure callback on failed refresh', async () => {
     (SecureStore.getItemAsync as jest.Mock)
       .mockResolvedValueOnce('expired_token')
       .mockResolvedValueOnce('invalid_refresh_token')
@@ -215,7 +213,31 @@ describe('apiRequest', () => {
     } as Response);
 
     await expect(apiRequest('/protected')).rejects.toThrow(ApiError);
-    expect(SecureStore.deleteItemAsync).toHaveBeenCalledTimes(2); // clearTokens
+    expect(triggerRefreshFailure).toHaveBeenCalled();
+  });
+
+  it('should reject malformed token refresh responses', async () => {
+    (SecureStore.getItemAsync as jest.Mock)
+      .mockResolvedValueOnce('expired_token')
+      .mockResolvedValueOnce('refresh_token');
+    mockFetch
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        headers: new Headers(),
+      } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: () => Promise.resolve({ accessToken: 'access-token-without-refresh-token' }),
+      } as Response);
+
+    await expect(apiRequest('/protected')).rejects.toMatchObject({
+      message: 'Invalid token refresh response',
+      statusCode: 502,
+      code: 'INVALID_REFRESH_RESPONSE',
+    });
   });
 
   it('should throw ApiError with details on error response', async () => {
@@ -250,6 +272,22 @@ describe('apiRequest', () => {
     const result = await apiRequest('/test', { withAuth: false });
 
     expect(result).toBe('Plain text response');
+  });
+
+  it('should preserve useful plain-text API errors', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      headers: new Headers({ 'content-type': 'text/plain' }),
+      text: () => Promise.resolve('Cannot GET /auth/email-verification/status'),
+    } as Response);
+
+    await expect(
+      apiRequest('/auth/email-verification/status', { withAuth: false }),
+    ).rejects.toMatchObject({
+      message: 'Cannot GET /auth/email-verification/status',
+      statusCode: 404,
+    });
   });
 });
 
