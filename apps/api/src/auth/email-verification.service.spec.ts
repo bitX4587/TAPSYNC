@@ -1,4 +1,4 @@
-import { ServiceUnavailableException } from '@nestjs/common';
+import { Logger, ServiceUnavailableException } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
 
 import { AppConfigService } from '../config/app-config.service.js';
@@ -110,5 +110,31 @@ describe('EmailVerificationService', () => {
     await expect(
       service.sendVerificationEmail('owner@example.com', 'a'.repeat(43)),
     ).rejects.toThrow(ServiceUnavailableException);
+  });
+
+  it('logs SES rejection reasons while redacting emails and long tokens', async () => {
+    await createService('auth@tapsync.example');
+    const loggerError = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+    const error = Object.assign(
+      new Error(`Email owner@example.com is not verified. token=${'a'.repeat(43)}`),
+      { name: 'MessageRejected' },
+    );
+    mockSend.mockRejectedValueOnce(error);
+
+    try {
+      await expect(
+        service.sendVerificationEmail('owner@example.com', 'b'.repeat(43)),
+      ).rejects.toThrow(ServiceUnavailableException);
+
+      expect(loggerError).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'reason="Email [redacted-email] is not verified. token=[redacted-value]"',
+        ),
+      );
+      expect(loggerError.mock.calls.flat().join(' ')).not.toContain('owner@example.com');
+      expect(loggerError.mock.calls.flat().join(' ')).not.toContain('a'.repeat(43));
+    } finally {
+      loggerError.mockRestore();
+    }
   });
 });

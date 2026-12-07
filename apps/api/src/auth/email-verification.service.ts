@@ -11,6 +11,7 @@ import { AppConfigService } from '../config/app-config.service.js';
 function getSesErrorDetails(error: unknown): {
   code?: string;
   httpStatusCode?: number;
+  reason?: string;
   requestId?: string;
 } {
   if (typeof error !== 'object' || error === null) {
@@ -18,6 +19,15 @@ function getSesErrorDetails(error: unknown): {
   }
 
   const code = 'Code' in error && typeof error.Code === 'string' ? error.Code : undefined;
+  const reason =
+    error instanceof Error
+      ? error.message
+          .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted-email]')
+          .replace(/https?:\/\/\S+/gi, '[redacted-url]')
+          .replace(/\b[A-Za-z0-9_-]{32,}\b/g, '[redacted-value]')
+          .replace(/[\r\n\t]+/g, ' ')
+          .slice(0, 300)
+      : undefined;
   const metadata = '$metadata' in error ? error.$metadata : undefined;
   const httpStatusCode =
     typeof metadata === 'object' &&
@@ -37,6 +47,7 @@ function getSesErrorDetails(error: unknown): {
   return {
     ...(code === undefined ? {} : { code }),
     ...(httpStatusCode === undefined ? {} : { httpStatusCode }),
+    ...(reason === undefined ? {} : { reason }),
     ...(requestId === undefined ? {} : { requestId }),
   };
 }
@@ -95,9 +106,9 @@ export class EmailVerificationService implements OnModuleDestroy {
       );
     } catch (error: unknown) {
       const errorName = error instanceof Error ? error.name : 'UnknownError';
-      const { code, httpStatusCode, requestId } = getSesErrorDetails(error);
+      const { code, httpStatusCode, reason, requestId } = getSesErrorDetails(error);
       this.logger.error(
-        `AWS SES rejected email verification (name=${errorName}, code=${code ?? 'unknown'}, status=${httpStatusCode ?? 'unknown'}, requestId=${requestId ?? 'unknown'}).`,
+        `AWS SES rejected email verification (name=${errorName}, code=${code ?? 'unknown'}, status=${httpStatusCode ?? 'unknown'}, requestId=${requestId ?? 'unknown'}${reason === undefined ? '' : `, reason=${JSON.stringify(reason)}`}).`,
       );
       throw new ServiceUnavailableException(
         'Verification email could not be sent. Please try again later.',
