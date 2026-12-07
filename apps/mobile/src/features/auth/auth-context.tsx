@@ -17,8 +17,16 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { AppState, AppStateStatus } from 'react-native';
-import { tokenStorage } from '../../lib/api';
+import type { AppStateStatus } from 'react-native';
+import { AppState } from 'react-native';
+
+import {
+  registerRefreshFailureCallback,
+  unregisterRefreshFailureCallback,
+} from '../../lib/refresh-callbacks';
+import { tokenStorage } from '../../lib/token-storage';
+
+import { authTrace, authTraceError } from './auth-debug';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -55,41 +63,11 @@ interface AuthContextValue extends AuthState {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 // ---------------------------------------------------------------------------
-// Callback registry — lets the API client trigger a sign-out without
-// importing React or holding a stale closure over the QueryClient.
+// Callback registry — moved to lib/refresh-callbacks.ts to avoid circular deps
 // ---------------------------------------------------------------------------
 
-type RefreshFailureHandler = () => Promise<void>;
-
-let _refreshFailureHandler: RefreshFailureHandler | null = null;
-
-/**
- * Register the global refresh-failure callback.
- * Called once by AuthProvider on mount.
- *
- * The API client (`lib/api.ts`) calls `triggerRefreshFailure()` when a
- * refresh attempt returns 401 (token family revoked — Requirement 1.11).
- */
-export function registerRefreshFailureHandler(fn: RefreshFailureHandler): void {
-  _refreshFailureHandler = fn;
-}
-
-/**
- * Unregister the global callback (called on AuthProvider unmount).
- */
-export function unregisterRefreshFailureHandler(): void {
-  _refreshFailureHandler = null;
-}
-
-/**
- * Invoked by `lib/api.ts` when token refresh fails with 401.
- * Safe to call before the provider mounts — it's a no-op in that case.
- */
-export async function triggerRefreshFailure(): Promise<void> {
-  if (_refreshFailureHandler) {
-    await _refreshFailureHandler();
-  }
-}
+// Re-export for backward compatibility with external callers
+export { triggerRefreshFailure } from '../../lib/refresh-callbacks';
 
 // ---------------------------------------------------------------------------
 // AuthProvider
@@ -119,8 +97,11 @@ export function AuthProvider({ children, onSignOut }: AuthProviderProps) {
    * Read token storage and update auth state.
    */
   const refresh = useCallback(async () => {
+    authTrace('auth refresh started');
     const refreshToken = await tokenStorage.getRefreshToken();
-    setIsAuthenticated(refreshToken !== null);
+    const hasRefreshToken = refreshToken !== null;
+    setIsAuthenticated(hasRefreshToken);
+    authTrace('auth refresh completed', { hasRefreshToken });
   }, []);
 
   /**
@@ -129,10 +110,12 @@ export function AuthProvider({ children, onSignOut }: AuthProviderProps) {
    * so the root layout can clear React Query cache and navigate to `/`.
    */
   const handleRefreshFailure = useCallback(async () => {
+    authTrace('handling refresh-token failure');
     await tokenStorage.clearTokens();
     setIsAuthenticated(false);
     setUserId(null);
     onSignOutRef.current?.();
+    authTrace('refresh-token failure handled');
   }, []);
 
   // On mount: read the initial auth state and register the global handler
@@ -140,22 +123,28 @@ export function AuthProvider({ children, onSignOut }: AuthProviderProps) {
     let mounted = true;
 
     const init = async () => {
+      authTrace('auth provider mounted; reading initial session');
       setIsLoading(true);
       const refreshToken = await tokenStorage.getRefreshToken();
       if (mounted) {
-        setIsAuthenticated(refreshToken !== null);
+        const hasRefreshToken = refreshToken !== null;
+        setIsAuthenticated(hasRefreshToken);
         setIsLoading(false);
+        authTrace('initial session read completed', { hasRefreshToken });
       }
     };
 
-    init();
+    void init().catch((error: unknown) => {
+      console.error('Failed to initialize auth state', authTraceError(error));
+    });
 
     // Register the global callback so the API client can call it
-    registerRefreshFailureHandler(handleRefreshFailure);
+    registerRefreshFailureCallback(handleRefreshFailure);
 
     return () => {
       mounted = false;
-      unregisterRefreshFailureHandler();
+      authTrace('auth provider unmounted');
+      unregisterRefreshFailureCallback();
     };
   }, [handleRefreshFailure]);
 
@@ -163,8 +152,11 @@ export function AuthProvider({ children, onSignOut }: AuthProviderProps) {
   // This catches the edge-case where tokens were cleared by another tab/process.
   useEffect(() => {
     const handleAppStateChange = (nextState: AppStateStatus) => {
+      authTrace('app state changed', { nextState });
       if (nextState === 'active') {
-        refresh();
+        void refresh().catch((error: unknown) => {
+          console.error('Failed to refresh auth state on app foreground', authTraceError(error));
+        });
       }
     };
 

@@ -1,7 +1,7 @@
 /**
  * Secure Account screen - Link recovery methods
- * 
- * Allows users to link Google, email with password, and generate recovery codes.
+ *
+ * Allows users to link email with password and generate recovery codes.
  * Requirements: 1.4-1.7, 1.9
  */
 
@@ -21,19 +21,17 @@ import {
 } from 'react-native';
 
 import {
-  linkGoogleAccount,
   linkEmailAccount,
   getEmailVerificationStatus,
   resendEmailVerification,
   generateRecoveryCode,
-  requestGoogleIdToken,
   useSecurityWarning,
   type RecoveryCodeResult,
 } from '../features/auth';
 import { authTrace, authTraceError } from '../features/auth/auth-debug';
 import { ApiError } from '../lib/api';
 
-type RecoveryMethod = 'google' | 'email' | 'code';
+type RecoveryMethod = 'email' | 'code';
 type LinkingState = {
   method: RecoveryMethod | null;
   loading: boolean;
@@ -100,28 +98,6 @@ export default function SecureAccountScreen() {
   // State for recovery code
   const [recoveryCode, setRecoveryCode] = useState<string | null>(null);
   const [codeSaved, setCodeSaved] = useState(false);
-
-  const handleLinkGoogle = async () => {
-    setLinkingState({ method: 'google', loading: true, error: null });
-
-    try {
-      const idToken = await requestGoogleIdToken();
-      if (!idToken) {
-        setLinkingState({ method: null, loading: false, error: null });
-        return;
-      }
-
-      await linkGoogleAccount(idToken);
-      await refreshSecurityWarning();
-      setLinkingState({ method: null, loading: false, error: null });
-      Alert.alert('Success', 'Google account linked successfully.');
-    } catch (error: unknown) {
-      const errorMessage =
-        error instanceof Error ? error.message : 'Failed to link Google account';
-      setLinkingState({ method: 'google', loading: false, error: errorMessage });
-      Alert.alert('Error', errorMessage);
-    }
-  };
 
   const handleResendEmailVerification = async () => {
     authTrace('secure account resend verification button pressed');
@@ -318,32 +294,6 @@ export default function SecureAccountScreen() {
         <Text style={styles.subtitle}>
           Add a recovery method so you can access your account on a new device if you lose this one.
         </Text>
-      </View>
-
-      {/* Google Sign-In Option */}
-      <View style={styles.methodCard}>
-        <View style={styles.methodHeader}>
-          <Text style={styles.methodIcon}>🔐</Text>
-          <View style={styles.methodInfo}>
-            <Text style={styles.methodTitle}>Link Google Account</Text>
-            <Text style={styles.methodDescription}>
-              Sign in with Google to recover your account
-            </Text>
-          </View>
-        </View>
-        <TouchableOpacity
-          style={[styles.button, styles.primaryButton]}
-          onPress={() => {
-            void handleLinkGoogle();
-          }}
-          disabled={linkingState.loading && linkingState.method === 'google'}
-        >
-          {linkingState.loading && linkingState.method === 'google' ? (
-            <ActivityIndicator color="#fff" />
-          ) : (
-            <Text style={styles.buttonText}>Link Google</Text>
-          )}
-        </TouchableOpacity>
       </View>
 
       {/* Email & Password Option */}

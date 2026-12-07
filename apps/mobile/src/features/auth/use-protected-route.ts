@@ -16,9 +16,11 @@
  *   }
  */
 
-import { useEffect } from 'react';
 import { useRouter } from 'expo-router';
+import { useEffect } from 'react';
+
 import { useAuthContext } from './auth-context';
+import { authTrace } from './auth-debug';
 
 /**
  * Redirect unauthenticated users to the entry point (`/`).
@@ -34,14 +36,20 @@ export function useProtectedRoute(): void {
   const router = useRouter();
 
   useEffect(() => {
+    authTrace('protected route check', { isAuthenticated, isLoading });
     if (isLoading) {
       // Still reading storage — nothing to do yet
+      authTrace('protected route waiting for auth state');
       return;
     }
 
     if (!isAuthenticated) {
       // Session expired or was revoked; send the user back to the entry screen
+      authTrace('protected route redirecting to entry');
       router.replace('/');
+      return;
     }
+
+    authTrace('protected route allowed');
   }, [isAuthenticated, isLoading, router]);
 }

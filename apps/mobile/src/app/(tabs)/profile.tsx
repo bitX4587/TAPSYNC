@@ -7,7 +7,7 @@
  * - "Edit Profile" button navigating to /profile-edit
  * - "Custom Name" navigation (Task 18.4)
  * - Security settings
- * - Sign-out action
+ * - Account-switch action
  *
  * Requirements:
  *   1.9  — security warning banner
@@ -15,10 +15,20 @@
  *   2.7  — hidden-field indicators
  */
 
-import { Image, View, Text, StyleSheet, ScrollView, TouchableOpacity, Platform, Linking } from 'react-native';
+import {
+  Alert,
+  Image,
+  Linking,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { useRouter } from 'expo-router';
 import { SecurityWarningBanner } from '../../components';
-import { useSecurityWarning } from '../../features/auth';
+import { checkAccountSecured, useSecurityWarning } from '../../features/auth';
 import { useUserProfile } from '../../features/user';
 
 const SITE_URL = process.env.EXPO_PUBLIC_SITE_URL ?? 'https://tapsync-eosin.vercel.app';
@@ -30,6 +40,39 @@ export default function ProfileScreen() {
 
   const handleSecureAccount = () => {
     router.push('/secure-account');
+  };
+
+  const handleSwitchAccount = async () => {
+    try {
+      const isSecured = await checkAccountSecured();
+      if (isSecured) {
+        void router.push('/restore');
+        return;
+      }
+
+      Alert.alert(
+        'Account Not Secured',
+        'Switching may leave you unable to get back into this account. Secure it with a verified email and password or a recovery code first.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Secure Account',
+            onPress: () => {
+              void router.push('/secure-account');
+            },
+          },
+          {
+            text: 'Continue Anyway',
+            style: 'destructive',
+            onPress: () => {
+              void router.push('/restore');
+            },
+          },
+        ],
+      );
+    } catch {
+      Alert.alert('Unable to verify account security', 'Please try again before switching accounts.');
+    }
   };
 
   const handleEditProfile = () => {
@@ -184,6 +227,24 @@ export default function ProfileScreen() {
               <Text style={styles.menuIcon}>🔐</Text>
               <Text style={styles.menuText}>Secure Your Account</Text>
               <Text style={styles.menuChevron}>›</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Account</Text>
+          <View style={styles.menuCard}>
+            <TouchableOpacity
+              style={styles.menuItem}
+              onPress={() => {
+                void handleSwitchAccount();
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Switch account"
+            >
+              <Text style={styles.menuIcon}>{'⇔️'}</Text>
+              <Text style={styles.menuText}>Switch Account</Text>
+              <Text style={styles.menuChevron}>{'›'}</Text>
             </TouchableOpacity>
           </View>
         </View>

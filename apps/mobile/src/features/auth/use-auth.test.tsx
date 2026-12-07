@@ -3,16 +3,24 @@
  * Requirements: 1.1, 1.2
  */
 
-import React from 'react';
-import { renderHook, waitFor } from '@testing-library/react-native';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { useHasSession, useCreateAnonymousAccount } from './use-auth';
+import { renderHook, waitFor } from '@testing-library/react-native';
+import React from 'react';
+
+import { useAuthContext } from './auth-context';
 import * as authService from './auth.service';
+import { useHasSession, useCreateAnonymousAccount } from './use-auth';
+
+const mockRefresh = jest.fn();
 
 // Mock the auth service
 jest.mock('./auth.service', () => ({
   hasExistingSession: jest.fn(),
   createAnonymousAccount: jest.fn(),
+}));
+
+jest.mock('./auth-context', () => ({
+  useAuthContext: jest.fn(),
 }));
 
 // Mock expo-router to avoid loading the full expo runtime which references
@@ -45,6 +53,10 @@ function createWrapper(queryClient: QueryClient) {
 describe('use-auth hooks', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockRefresh.mockResolvedValue(undefined);
+    (useAuthContext as jest.Mock).mockReturnValue({
+      refresh: mockRefresh,
+    });
   });
 
   describe('useHasSession', () => {
@@ -109,6 +121,7 @@ describe('use-auth hooks', () => {
       });
       expect(result.current.data).toEqual(mockResult);
       expect(authService.createAnonymousAccount).toHaveBeenCalled();
+      expect(mockRefresh).toHaveBeenCalledTimes(1);
 
       // Check that publicId was cached
       const cachedPublicId = queryClient.getQueryData(['auth', 'publicId']);

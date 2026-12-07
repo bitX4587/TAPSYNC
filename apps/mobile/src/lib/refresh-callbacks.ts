@@ -5,7 +5,7 @@
  * Separated to avoid circular dependencies between api.ts and auth-context.tsx.
  */
 
-type RefreshFailureCallback = () => void;
+type RefreshFailureCallback = () => Promise<void> | void;
 
 let refreshFailureCallback: RefreshFailureCallback | null = null;
 
@@ -19,9 +19,9 @@ export function registerRefreshFailureCallback(callback: RefreshFailureCallback)
 /**
  * Trigger the registered refresh failure callback
  */
-export function triggerRefreshFailure(): void {
+export async function triggerRefreshFailure(): Promise<void> {
   if (refreshFailureCallback) {
-    refreshFailureCallback();
+    await refreshFailureCallback();
   }
 }
 

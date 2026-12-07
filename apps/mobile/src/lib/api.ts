@@ -95,7 +95,7 @@ async function refreshAccessToken(): Promise<string> {
         // Refresh token is invalid, expired, or the family was revoked (Req 1.11).
         // `triggerRefreshFailure` clears tokens and notifies the auth context so
         // the app can redirect the user back to the entry screen.
-        triggerRefreshFailure();
+        await triggerRefreshFailure();
         throw new ApiError('Token refresh failed', response.status, 'REFRESH_FAILED');
       }
 

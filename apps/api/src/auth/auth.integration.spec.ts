@@ -49,6 +49,7 @@ process.env['STORAGE_REGION'] = 'us-east-1';
 // ---------------------------------------------------------------------------
 
 const mockVerifyIdToken = jest.fn();
+const mockSendVerificationEmail = jest.fn().mockResolvedValue(undefined);
 
 jest.mock('google-auth-library', () => ({
   OAuth2Client: jest.fn().mockImplementation(() => ({
@@ -75,9 +76,11 @@ import { AppConfigModule } from '../config/index.js';
 import { HttpExceptionFilter } from '../common/filters/http-exception.filter.js';
 import { CommonModule } from '../common/index.js';
 import { LinksModule } from '../links/index.js';
+import { RevalidationModule, RevalidationService } from '../revalidation/index.js';
 import { UsersModule } from '../users/index.js';
 import { CardsModule } from '../cards/index.js';
 import { AuthModule } from './auth.module.js';
+import { EmailVerificationService } from './email-verification.service.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -136,6 +139,7 @@ describe('Auth Endpoints (Integration)', () => {
         // Use the MongoMemoryServer URI directly (bypasses AppConfigService.mongodbUri)
         MongooseModule.forRoot(mongoUri),
         UsersModule,
+        RevalidationModule,
         LinksModule,
         CardsModule,
         AuthModule,
@@ -154,7 +158,15 @@ describe('Auth Endpoints (Integration)', () => {
           },
         },
       ],
-    }).compile();
+    })
+      .overrideProvider(EmailVerificationService)
+      .useValue({ sendVerificationEmail: mockSendVerificationEmail })
+      .overrideProvider(RevalidationService)
+      .useValue({
+        revalidateProfile: jest.fn().mockResolvedValue(undefined),
+        revalidateProfileAndPaths: jest.fn().mockResolvedValue(undefined),
+      })
+      .compile();
 
     app = moduleRef.createNestApplication();
 
@@ -177,6 +189,8 @@ describe('Auth Endpoints (Integration)', () => {
 
   beforeEach(() => {
     mockVerifyIdToken.mockReset();
+    mockSendVerificationEmail.mockReset();
+    mockSendVerificationEmail.mockResolvedValue(undefined);
   });
 
   // =========================================================================
@@ -468,6 +482,93 @@ describe('Auth Endpoints (Integration)', () => {
         .set('Authorization', `Bearer ${accessToken}`)
         .send({ email: 'alice@example.com', password: 'Password123!' })
         .expect(200);
+      expect(mockSendVerificationEmail).toHaveBeenCalledWith(
+        'alice@example.com',
+        expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
+      );
+    });
+
+    it('verifies the address using the emailed token and allows email/password restore', async () => {
+      const originalAccount = await createAnonymousAccount();
+
+      await (request(app.getHttpServer()) as ReturnType<typeof request>)
+        .post('/auth/link/email')
+        .set('Authorization', `Bearer ${originalAccount.accessToken}`)
+        .send({ email: 'verified@example.com', password: 'Password123!' })
+        .expect(200);
+
+      const verificationToken = mockSendVerificationEmail.mock.calls[0]![1] as string;
+      await (request(app.getHttpServer()) as ReturnType<typeof request>)
+        .post('/auth/verify-email')
+        .send({ token: verificationToken })
+        .expect(200);
+
+      const temporaryAccount = await createAnonymousAccount();
+      const restoreResponse = await (request(app.getHttpServer()) as ReturnType<typeof request>)
+        .post('/auth/restore')
+        .set('Authorization', `Bearer ${temporaryAccount.accessToken}`)
+        .send({ email: 'verified@example.com', password: 'Password123!' })
+        .expect(200) as SupertestResponse;
+
+      expect(restoreResponse.body.user.publicId).toBe(originalAccount.user.publicId);
+    });
+
+    it('reports pending verification and can resend a fresh token', async () => {
+      const { accessToken } = await createAnonymousAccount();
+      await (request(app.getHttpServer()) as ReturnType<typeof request>)
+        .post('/auth/link/email')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ email: 'resend@example.com', password: 'Password123!' })
+        .expect(200);
+
+      await (request(app.getHttpServer()) as ReturnType<typeof request>)
+        .get('/auth/email-verification/status')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200)
+        .expect({ pending: true });
+
+      const originalToken = mockSendVerificationEmail.mock.calls[0]![1] as string;
+      await (request(app.getHttpServer()) as ReturnType<typeof request>)
+        .post('/auth/email-verification/resend')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+
+      const resentToken = mockSendVerificationEmail.mock.calls[1]![1] as string;
+      expect(resentToken).not.toBe(originalToken);
+
+      await (request(app.getHttpServer()) as ReturnType<typeof request>)
+        .post('/auth/verify-email')
+        .send({ token: originalToken })
+        .expect(400);
+      await (request(app.getHttpServer()) as ReturnType<typeof request>)
+        .post('/auth/verify-email')
+        .send({ token: resentToken })
+        .expect(200);
+
+      await (request(app.getHttpServer()) as ReturnType<typeof request>)
+        .get('/auth/email-verification/status')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200)
+        .expect({ pending: false });
+    });
+
+    it('rejects expired or already-used email verification tokens', async () => {
+      const { accessToken } = await createAnonymousAccount();
+      await (request(app.getHttpServer()) as ReturnType<typeof request>)
+        .post('/auth/link/email')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ email: 'single-use@example.com', password: 'Password123!' })
+        .expect(200);
+
+      const verificationToken = mockSendVerificationEmail.mock.calls[0]![1] as string;
+      await (request(app.getHttpServer()) as ReturnType<typeof request>)
+        .post('/auth/verify-email')
+        .send({ token: verificationToken })
+        .expect(200);
+      await (request(app.getHttpServer()) as ReturnType<typeof request>)
+        .post('/auth/verify-email')
+        .send({ token: verificationToken })
+        .expect(400);
     });
 
     it('returns 401 when no Authorization header is provided', async () => {
@@ -840,6 +941,7 @@ describe('Auth Endpoints (Integration)', () => {
             ]),
             MongooseModule.forRoot(throttleMongoUri),
             UsersModule,
+            RevalidationModule,
             LinksModule,
             CardsModule,
             AuthModule,

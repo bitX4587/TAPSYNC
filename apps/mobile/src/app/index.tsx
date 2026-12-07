@@ -9,10 +9,12 @@
  * 3. If no: show welcome screen with "Get Started" and "Restore my account" options
  */
 
+import { useRouter } from 'expo-router';
 import { useEffect } from 'react';
 import { View, ActivityIndicator, StyleSheet } from 'react-native';
-import { useRouter } from 'expo-router';
+
 import { useHasSession } from '../features/auth';
+import { authTrace } from '../features/auth/auth-debug';
 
 export default function Index() {
   const router = useRouter();
@@ -20,16 +22,17 @@ export default function Index() {
 
   useEffect(() => {
     if (isCheckingSession) {
+      authTrace('entry route waiting for session query');
       return;
     }
 
+    const destination = hasSession ? '/(tabs)/home' : '/welcome';
+    authTrace('entry route decision', { hasSession: Boolean(hasSession), destination });
+
     // Use setTimeout to ensure the Root Layout has mounted before navigating
     const timer = setTimeout(() => {
-      if (hasSession) {
-        router.replace('/(tabs)/home');
-      } else {
-        router.replace('/welcome');
-      }
+      authTrace('entry route navigation', { destination });
+      router.replace(destination);
     }, 0);
 
     return () => clearTimeout(timer);

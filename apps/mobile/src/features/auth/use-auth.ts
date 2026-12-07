@@ -3,9 +3,12 @@
  * Implements Requirements 1.1, 1.2, 1.10
  */
 
-import { Alert } from 'react-native';
-import { useRouter } from 'expo-router';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useRouter } from 'expo-router';
+import { Alert } from 'react-native';
+
+import { useAuthContext } from './auth-context';
+import { authTrace } from './auth-debug';
 import {
   createAnonymousAccount,
   hasExistingSession,
@@ -26,7 +29,19 @@ import { signOut } from './token-storage';
 export function useHasSession() {
   return useQuery({
     queryKey: ['auth', 'hasSession'],
-    queryFn: hasExistingSession,
+    queryFn: async () => {
+      authTrace('session query started');
+      try {
+        const hasSession = await hasExistingSession();
+        authTrace('session query succeeded', { hasSession });
+        return hasSession;
+      } catch (error) {
+        authTrace('session query failed', {
+          errorName: error instanceof Error ? error.name : typeof error,
+        });
+        throw error;
+      }
+    },
     // Don't retry on failure - a missing session is not an error
     retry: false,
     // Keep this fresh so we check every time
@@ -44,15 +59,25 @@ export function useHasSession() {
  */
 export function useCreateAnonymousAccount() {
   const queryClient = useQueryClient();
+  const { refresh } = useAuthContext();
 
   return useMutation({
     mutationFn: createAnonymousAccount,
-    onSuccess: (data: AnonymousAccountResult) => {
+    onSuccess: async (data: AnonymousAccountResult) => {
+      authTrace('signup succeeded; refreshing auth context');
+      await refresh();
+      authTrace('auth context refreshed after signup');
+
       // Invalidate the session check so it returns true next time
-      queryClient.invalidateQueries({ queryKey: ['auth', 'hasSession'] });
+      await queryClient.invalidateQueries({ queryKey: ['auth', 'hasSession'] });
       
       // We could also store the publicId in React Query cache if needed
       queryClient.setQueryData(['auth', 'publicId'], data.user.publicId);
+    },
+    onError: (error) => {
+      authTrace('signup mutation failed', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
     },
   });
 }

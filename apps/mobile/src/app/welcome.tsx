@@ -8,7 +8,7 @@
  * 2. Small "Restore my account" link at the bottom for existing users
  * 
  * The "Get Started" button creates an anonymous account and navigates to the dashboard.
- * The restore flow (Task 17.3+) will be implemented later.
+ * Existing users can restore or switch accounts using a linked recovery method.
  * 
  * Testing approach (to be implemented when Jest config is fixed):
  * - Render test: verify welcome content displays correctly
@@ -18,10 +18,12 @@
  * - Loading states: shows spinner and disables buttons while creating account
  */
 
+import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator } from 'react-native';
-import { useRouter } from 'expo-router';
+
 import { useCreateAnonymousAccount } from '../features/auth';
+import { authTrace } from '../features/auth/auth-debug';
 
 export default function Welcome() {
   const router = useRouter();
@@ -29,8 +31,10 @@ export default function Welcome() {
   const [isNavigating, setIsNavigating] = useState(false);
 
   const handleGetStarted = () => {
+    authTrace('get started pressed');
     createAccount(undefined, {
       onSuccess: () => {
+        authTrace('signup callback navigating to home');
         setIsNavigating(true);
         // Navigate to dashboard
         router.replace('/(tabs)/home');
@@ -39,9 +43,8 @@ export default function Welcome() {
   };
 
   const handleRestore = () => {
-    // Placeholder for restore flow (will be implemented in later tasks)
-    // TODO: Navigate to restore screen when implemented
-    router.push('/restore' as any);
+    authTrace('restore account pressed');
+    router.push('/restore');
   };
 
   return (
