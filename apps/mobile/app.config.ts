@@ -1,5 +1,42 @@
 import type { ExpoConfig } from 'expo/config';
 
+type PluginDefinition = string | [string, Record<string, unknown>];
+
+const googleIosClientIdValue: unknown = process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID;
+const googleIosClientId =
+  typeof googleIosClientIdValue === 'string' ? googleIosClientIdValue : undefined;
+const googleIosClientIdSuffix = '.apps.googleusercontent.com';
+const plugins: PluginDefinition[] = [
+  'expo-router',
+  'expo-secure-store',
+  [
+    'expo-sqlite',
+    {
+      enableFTS: false,
+    },
+  ],
+  [
+    'react-native-nfc-manager',
+    {
+      nfcPermission:
+        'TapSync reads and writes NFC cards to program and scan digital business cards.',
+    },
+  ],
+];
+
+if (googleIosClientId) {
+  if (!googleIosClientId.endsWith(googleIosClientIdSuffix)) {
+    throw new Error('EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID must be a Google OAuth client ID.');
+  }
+
+  const iosUrlScheme = `com.googleusercontent.apps.${googleIosClientId.slice(
+    0,
+    -googleIosClientIdSuffix.length,
+  )}`;
+  // TODO: Add Google Sign-In when package is installed
+  // plugins.push(['@react-native-google-signin/google-signin', { iosUrlScheme }]);
+}
+
 const config: ExpoConfig = {
   name: 'TapSync',
   slug: 'tapsync',
@@ -41,23 +78,7 @@ const config: ExpoConfig = {
     permissions: ['android.permission.NFC'],
   },
 
-  plugins: [
-    'expo-router',
-    'expo-secure-store',
-    [
-      'expo-sqlite',
-      {
-        enableFTS: false,
-      },
-    ],
-    [
-      'react-native-nfc-manager',
-      {
-        nfcPermission:
-          'TapSync reads and writes NFC cards to program and scan digital business cards.',
-      },
-    ],
-  ],
+  plugins,
 
   experiments: {
     typedRoutes: false,
