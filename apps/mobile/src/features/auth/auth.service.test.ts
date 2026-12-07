@@ -3,21 +3,28 @@
  * Requirements: 1.1, 1.2, 1.4, 1.5, 1.6, 1.7
  */
 
+import { api, tokenStorage } from '../../lib/api';
+
 import {
   createAnonymousAccount,
   hasExistingSession,
   clearSession,
+  restoreAccount,
   linkGoogleAccount,
   linkEmailAccount,
+  getEmailVerificationStatus,
+  resendEmailVerification,
   generateRecoveryCode,
 } from './auth.service';
-import { api, tokenStorage } from '../../lib/api';
 
 // Mock the dependencies
 jest.mock('../../lib/api', () => ({
+  ApiError: class ApiError extends Error {},
   api: {
+    get: jest.fn(),
     post: jest.fn(),
   },
+  getApiHostForLogs: jest.fn(() => 'localhost:3001'),
   tokenStorage: {
     getRefreshToken: jest.fn(),
     setTokens: jest.fn(),
@@ -106,6 +113,39 @@ describe('auth.service', () => {
     });
   });
 
+  describe('restoreAccount', () => {
+    const restoredAccount = {
+      accessToken: 'restored-access-token',
+      refreshToken: 'restored-refresh-token',
+      user: { publicId: 'restored123' },
+    };
+
+    it('stores the restored account tokens after the API succeeds', async () => {
+      (api.post as jest.Mock).mockResolvedValue(restoredAccount);
+
+      const result = await restoreAccount({ email: 'user@example.com', password: 'password123' });
+
+      expect(api.post).toHaveBeenCalledWith('/auth/restore', {
+        email: 'user@example.com',
+        password: 'password123',
+      });
+      expect(tokenStorage.setTokens).toHaveBeenCalledWith(
+        'restored-access-token',
+        'restored-refresh-token',
+      );
+      expect(result).toEqual(restoredAccount);
+    });
+
+    it('leaves the current session untouched when restore fails', async () => {
+      (api.post as jest.Mock).mockRejectedValue(new Error('Invalid credentials'));
+
+      await expect(
+        restoreAccount({ recoveryCode: 'abcde-fghij-klmnp-qrst2' }),
+      ).rejects.toThrow('Invalid credentials');
+      expect(tokenStorage.setTokens).not.toHaveBeenCalled();
+    });
+  });
+
   describe('linkGoogleAccount', () => {
     it('should call the API with the ID token', async () => {
       // Arrange
@@ -159,6 +199,23 @@ describe('auth.service', () => {
       await expect(
         linkEmailAccount('duplicate@example.com', 'password')
       ).rejects.toThrow('Conflict: Email already linked to another account');
+    });
+  });
+
+  describe('email verification', () => {
+    it('should fetch the current email verification status', async () => {
+      (api.get as jest.Mock).mockResolvedValue({ pending: true });
+
+      await expect(getEmailVerificationStatus()).resolves.toEqual({ pending: true });
+      expect(api.get).toHaveBeenCalledWith('/auth/email-verification/status');
+    });
+
+    it('should request a verification email resend', async () => {
+      (api.post as jest.Mock).mockResolvedValue(undefined);
+
+      await resendEmailVerification();
+
+      expect(api.post).toHaveBeenCalledWith('/auth/email-verification/resend', {});
     });
   });
 

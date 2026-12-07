@@ -15,7 +15,11 @@
 
 import * as crypto from 'crypto';
 
-import { ConflictException, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { getModelToken } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
@@ -25,6 +29,7 @@ import { NfcCard } from '../cards/index.js';
 import { ProfileLink } from '../links/index.js';
 import { User } from '../users/index.js';
 import { AuthService } from './auth.service.js';
+import { EmailVerificationService } from './email-verification.service.js';
 
 // ---------------------------------------------------------------------------
 // Mock google-auth-library at the module level so new OAuth2Client() inside
@@ -83,6 +88,7 @@ function makeSavedUser(
   status: string;
   refreshTokenHashes: { hash: string; expiresAt: Date }[];
   save: jest.Mock;
+  set: jest.Mock;
   googleId?: string;
   email?: string;
   passwordHash?: string;
@@ -95,6 +101,9 @@ function makeSavedUser(
     status: 'active',
     refreshTokenHashes: [...extraHashes] as { hash: string; expiresAt: Date }[],
     save: jest.fn().mockResolvedValue(undefined),
+    set: jest.fn(function (this: Record<string, unknown>, path: string, value: unknown) {
+      this[path] = value;
+    }),
     ...overrides,
   };
 }
@@ -118,6 +127,7 @@ describe('AuthService', () => {
   let mockFind: jest.Mock;
   let mockJwtSignAsync: jest.Mock;
   let mockJwtVerifyAsync: jest.Mock;
+  let mockSendVerificationEmail: jest.Mock<Promise<void>, [string, string]>;
   // profileLinkModel and nfcCardModel mocks
   let mockLinkCountDocuments: jest.Mock;
   let mockCardCountDocuments: jest.Mock;
@@ -142,12 +152,17 @@ describe('AuthService', () => {
       .mockResolvedValueOnce('mock-access-token')
       .mockResolvedValueOnce('mock-refresh-token');
     mockJwtVerifyAsync = jest.fn();
+    mockSendVerificationEmail = jest.fn().mockResolvedValue(undefined);
     mockLinkCountDocuments = jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue(0) });
     mockCardCountDocuments = jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue(0) });
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         AuthService,
+        {
+          provide: EmailVerificationService,
+          useValue: { sendVerificationEmail: mockSendVerificationEmail },
+        },
         {
           provide: getModelToken(User.name),
           useValue: {
@@ -362,6 +377,10 @@ describe('AuthService', () => {
         providers: [
           AuthService,
           {
+            provide: EmailVerificationService,
+            useValue: { sendVerificationEmail: mockSendVerificationEmail },
+          },
+          {
             provide: getModelToken(User.name),
             useValue: { create: mockCreate, findById: mockFindById, findOne: mockFindOne, find: mockFind },
           },
@@ -402,6 +421,10 @@ describe('AuthService', () => {
       const strictModule = await Test.createTestingModule({
         providers: [
           AuthService,
+          {
+            provide: EmailVerificationService,
+            useValue: { sendVerificationEmail: mockSendVerificationEmail },
+          },
           {
             provide: getModelToken(User.name),
             useValue: { create: mockCreate, findById: mockFindById, findOne: mockFindOne, find: mockFind },
@@ -885,7 +908,15 @@ describe('AuthService', () => {
       expect(savedUser.email).toBe(NORMALIZED_EMAIL);
       expect(savedUser.passwordHash).toBe('$argon2id$hashed-password');
       expect(savedUser.emailVerified).toBe(false);
+      expect(savedUser.emailVerificationTokenHash).toMatch(/^[a-f0-9]{64}$/);
+      expect(savedUser.emailVerificationExpiresAt).toBeInstanceOf(Date);
       expect(savedUser.save).toHaveBeenCalledTimes(1);
+      expect(mockSendVerificationEmail).toHaveBeenCalledWith(
+        NORMALIZED_EMAIL,
+        expect.any(String),
+      );
+      const sentToken = mockSendVerificationEmail.mock.calls[0]![1] as string;
+      expect(savedUser.emailVerificationTokenHash).toBe(sha256(sentToken));
     });
 
     it('normalizes the email to lowercase before storing', async () => {
@@ -927,6 +958,64 @@ describe('AuthService', () => {
 
       const findOneArg = mockFindOne.mock.calls[0]![0] as Record<string, unknown>;
       expect(findOneArg['email']).toBe('mixed@example.com');
+    });
+  });
+
+  describe('email verification', () => {
+    const TOKEN = 'a'.repeat(43);
+
+    it('verifies a valid token once and clears its stored hash and expiry', async () => {
+      const user = makeSavedUser('testpublic1', [], {
+        email: 'owner@example.com',
+        emailVerified: false,
+        emailVerificationTokenHash: sha256(TOKEN),
+        emailVerificationExpiresAt: new Date(Date.now() + 60_000),
+      });
+      mockFindOne.mockReturnValue({ exec: jest.fn().mockResolvedValue(user) });
+
+      await service.verifyEmail(TOKEN);
+
+      expect(user.emailVerified).toBe(true);
+      expect(user.emailVerificationTokenHash).toBeUndefined();
+      expect(user.emailVerificationExpiresAt).toBeUndefined();
+      expect(user.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects invalid or expired verification tokens', async () => {
+      mockFindOne.mockReturnValue({ exec: jest.fn().mockResolvedValue(null) });
+
+      await expect(service.verifyEmail(TOKEN)).rejects.toThrow(BadRequestException);
+    });
+
+    it('resends a fresh verification token for a linked, unverified address', async () => {
+      const user = makeSavedUser('testpublic1', [], {
+        email: 'owner@example.com',
+        emailVerified: false,
+        passwordHash: '$argon2id$stored-hash',
+      });
+      mockFindById.mockReturnValue({ exec: jest.fn().mockResolvedValue(user) });
+
+      await service.resendEmailVerification('user-id');
+
+      expect(mockSendVerificationEmail).toHaveBeenCalledWith(
+        'owner@example.com',
+        expect.any(String),
+      );
+      expect(user.emailVerificationTokenHash).toMatch(/^[a-f0-9]{64}$/);
+      expect(user.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports whether the current account has a pending email verification', async () => {
+      const user = makeSavedUser('testpublic1', [], {
+        email: 'owner@example.com',
+        emailVerified: false,
+        passwordHash: '$argon2id$stored-hash',
+      });
+      mockFindById.mockReturnValue({ exec: jest.fn().mockResolvedValue(user) });
+
+      await expect(service.getEmailVerificationStatus('user-id')).resolves.toEqual({
+        pending: true,
+      });
     });
   });
 

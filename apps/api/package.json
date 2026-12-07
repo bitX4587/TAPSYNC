@@ -18,8 +18,7 @@
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1152.0",
-    "@sentry/nestjs": "^8.0.0",
-    "@sentry/profiling-node": "^8.0.0",
+    "@aws-sdk/client-sesv2": "^3.1185.0",
     "@nestjs/common": "^10.4.15",
     "@nestjs/config": "^3.3.0",
     "@nestjs/core": "^10.4.15",
@@ -28,6 +27,8 @@
     "@nestjs/passport": "^10.0.3",
     "@nestjs/platform-express": "^10.4.15",
     "@nestjs/throttler": "^6.3.0",
+    "@sentry/nestjs": "^8.0.0",
+    "@sentry/profiling-node": "^8.0.0",
     "@tapsync/shared": "workspace:*",
     "argon2": "^0.45.1",
     "class-transformer": "^0.5.1",

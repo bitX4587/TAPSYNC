@@ -1,6 +1,5 @@
 import * as crypto from 'crypto';
 
-import * as argon2 from 'argon2';
 import {
   BadRequestException,
   ConflictException,
@@ -12,15 +11,18 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { InjectModel } from '@nestjs/mongoose';
+import * as argon2 from 'argon2';
 import { OAuth2Client } from 'google-auth-library';
-import { customAlphabet } from 'nanoid';
 import { Model } from 'mongoose';
+import { customAlphabet } from 'nanoid';
 
-import { AppConfigService } from '../config/app-config.service.js';
 import { NfcCard, NfcCardDocument } from '../cards/index.js';
+import { AppConfigService } from '../config/app-config.service.js';
 import { ProfileLink, ProfileLinkDocument } from '../links/index.js';
 import { User, UserDocument } from '../users/index.js';
+
 import { RestoreDto } from './dto/restore.dto.js';
+import { EmailVerificationService } from './email-verification.service.js';
 
 // ---------------------------------------------------------------------------
 // Public ID alphabet and generator
@@ -110,6 +112,7 @@ export interface RestoreResult {
 const MONGO_DUPLICATE_KEY_ERROR = 11000;
 
 const MAX_RETRIES = 5;
+const EMAIL_VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000;
 
 // ---------------------------------------------------------------------------
 // AuthService
@@ -131,6 +134,7 @@ export class AuthService {
     @InjectModel(NfcCard.name) private readonly nfcCardModel: Model<NfcCardDocument>,
     private readonly jwtService: JwtService,
     private readonly config: AppConfigService,
+    private readonly emailVerificationService: EmailVerificationService,
   ) {}
 
   // ── createAnonymousAccount ────────────────────────────────────────────────
@@ -463,7 +467,7 @@ export class AuthService {
    *   user (Req 1.6).
    * - Throws `ConflictException` when the current user already has an email
    *   linked (Req 1.6).
-   * - Sets `emailVerified = false` and stubs a verification email log.
+   * - Sets `emailVerified = false` and sends a one-time verification link.
    *
    * Requirements: 1.5, 1.6
    */
@@ -500,12 +504,69 @@ export class AuthService {
     user.email = normalizedEmail;
     user.passwordHash = passwordHash;
     user.emailVerified = false;
-    await user.save();
+    await this.sendEmailVerification(user);
+  }
 
-    // 5. Stub: send verification email (full implementation in a future task)
-    this.logger.log(
-      `[stub] Verification email would be sent to ${normalizedEmail} for user ${userId}`,
-    );
+  async verifyEmail(token: string): Promise<void> {
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    const user = await this.userModel
+      .findOne({
+        emailVerificationTokenHash: tokenHash,
+        emailVerificationExpiresAt: { $gt: new Date() },
+      })
+      .exec();
+
+    if (!user || !user.email || user.emailVerified) {
+      throw new BadRequestException(
+        'Verification link is invalid or expired. Request a new email.',
+      );
+    }
+
+    user.emailVerified = true;
+    user.set('emailVerificationTokenHash', undefined);
+    user.set('emailVerificationExpiresAt', undefined);
+    await user.save();
+  }
+
+  async getEmailVerificationStatus(userId: string): Promise<{ pending: boolean }> {
+    const user = await this.userModel.findById(userId).exec();
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+
+    return {
+      pending: Boolean(user.email && user.passwordHash && !user.emailVerified),
+    };
+  }
+
+  async resendEmailVerification(userId: string): Promise<void> {
+    const user = await this.userModel.findById(userId).exec();
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+    if (!user.email || !user.passwordHash) {
+      throw new BadRequestException('No email and password are linked to this account.');
+    }
+    if (user.emailVerified) {
+      throw new ConflictException('This email address is already verified.');
+    }
+
+    await this.sendEmailVerification(user);
+  }
+
+  private async sendEmailVerification(user: UserDocument): Promise<void> {
+    if (!user.email) {
+      throw new InternalServerErrorException('Cannot verify an account without an email address.');
+    }
+
+    const token = crypto.randomBytes(32).toString('base64url');
+    user.emailVerificationTokenHash = crypto
+      .createHash('sha256')
+      .update(token)
+      .digest('hex');
+    user.emailVerificationExpiresAt = new Date(Date.now() + EMAIL_VERIFICATION_TTL_MS);
+    await user.save();
+    await this.emailVerificationService.sendVerificationEmail(user.email, token);
   }
 
   // ── generateRecoveryCode ──────────────────────────────────────────────────

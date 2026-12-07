@@ -2,12 +2,14 @@ import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 
-import { AppConfigService } from '../config/index.js';
 import { CardsModule } from '../cards/index.js';
+import { AppConfigService } from '../config/index.js';
 import { LinksModule } from '../links/index.js';
 import { UsersModule } from '../users/index.js';
+
 import { AuthController } from './auth.controller.js';
 import { AuthService } from './auth.service.js';
+import { EmailVerificationService } from './email-verification.service.js';
 import { JwtStrategy } from './strategies/jwt.strategy.js';
 
 /**
@@ -16,7 +18,7 @@ import { JwtStrategy } from './strategies/jwt.strategy.js';
  * Provides authentication flows:
  *  - Anonymous account creation (POST /auth/anonymous) — Req 1.1
  *  - JWT access token strategy + guard (Req 1.2, 1.11, 10.4)
- *  - Refresh, logout, Google link, email link, recovery code — Req 1.2–1.7
+ *  - Refresh, logout, Google link, email link/verification, recovery code — Req 1.2–1.7
  *  - Account restore (POST /auth/restore) — Req 1.8
  *
  * LinksModule and CardsModule are imported so AuthService can inject the
@@ -47,7 +49,7 @@ import { JwtStrategy } from './strategies/jwt.strategy.js';
       inject: [AppConfigService],
     }),
   ],
-  providers: [AuthService, JwtStrategy],
+  providers: [AuthService, EmailVerificationService, JwtStrategy],
   controllers: [AuthController],
   exports: [AuthService, JwtStrategy],
 })

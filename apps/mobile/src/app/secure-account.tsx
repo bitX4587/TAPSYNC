@@ -5,8 +5,10 @@
  * Requirements: 1.4-1.7, 1.9
  */
 
-import { useState, useEffect } from 'react';
+import { useRouter } from 'expo-router';
+import { useCallback, useEffect, useState } from 'react';
 import {
+  AppState,
   View,
   Text,
   StyleSheet,
@@ -17,14 +19,19 @@ import {
   TextInput,
   Linking,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+
 import {
   linkGoogleAccount,
   linkEmailAccount,
+  getEmailVerificationStatus,
+  resendEmailVerification,
   generateRecoveryCode,
-  RecoveryCodeResult,
+  requestGoogleIdToken,
   useSecurityWarning,
+  type RecoveryCodeResult,
 } from '../features/auth';
+import { authTrace, authTraceError } from '../features/auth/auth-debug';
+import { ApiError } from '../lib/api';
 
 type RecoveryMethod = 'google' | 'email' | 'code';
 type LinkingState = {
@@ -32,6 +39,10 @@ type LinkingState = {
   loading: boolean;
   error: string | null;
 };
+
+const siteUrlValue: unknown = process.env.EXPO_PUBLIC_SITE_URL;
+const SITE_URL =
+  typeof siteUrlValue === 'string' ? siteUrlValue : 'https://tapsync-eosin.vercel.app';
 
 export default function SecureAccountScreen() {
   const router = useRouter();
@@ -42,17 +53,49 @@ export default function SecureAccountScreen() {
     loading: false,
     error: null,
   });
-
-  // Refresh security warning state when screen is focused
-  useEffect(() => {
-    refreshSecurityWarning();
-  }, [refreshSecurityWarning]);
-
-  // State for email linking form
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showEmailForm, setShowEmailForm] = useState(false);
+  const [emailVerificationPending, setEmailVerificationPending] = useState(false);
+  const [verificationStatusLoading, setVerificationStatusLoading] = useState(true);
+  const [verificationStatusError, setVerificationStatusError] = useState<string | null>(null);
+
+  const refreshEmailVerificationStatus = useCallback(async () => {
+    setVerificationStatusLoading(true);
+    authTrace('secure account verification status refresh started');
+    try {
+      const status = await getEmailVerificationStatus();
+      setEmailVerificationPending(status.pending);
+      setVerificationStatusError(null);
+      authTrace('secure account verification status refreshed', {
+        pending: status.pending,
+      });
+    } catch (error: unknown) {
+      authTrace('secure account verification status refresh failed', authTraceError(error));
+      setVerificationStatusError(
+        error instanceof Error ? error.message : 'Unable to check email verification status.',
+      );
+    } finally {
+      setVerificationStatusLoading(false);
+    }
+  }, []);
+
+  // Refresh verification state when returning from the browser or email app.
+  useEffect(() => {
+    authTrace('secure account screen opened');
+    void refreshSecurityWarning();
+    void refreshEmailVerificationStatus();
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        authTrace('secure account app returned to foreground');
+        void refreshSecurityWarning();
+        void refreshEmailVerificationStatus();
+      }
+    });
+
+    return () => subscription.remove();
+  }, [refreshSecurityWarning, refreshEmailVerificationStatus]);
 
   // State for recovery code
   const [recoveryCode, setRecoveryCode] = useState<string | null>(null);
@@ -62,44 +105,65 @@ export default function SecureAccountScreen() {
     setLinkingState({ method: 'google', loading: true, error: null });
 
     try {
-      // TODO: Integrate actual Google Sign-In library in later implementation
-      // For now, show a placeholder message
-      Alert.alert(
-        'Google Sign-In Required',
-        'Google Sign-In integration requires @react-native-google-signin/google-signin or expo-auth-session. This will be implemented with the full OAuth flow.',
-        [
-          {
-            text: 'OK',
-            onPress: () => setLinkingState({ method: null, loading: false, error: null }),
-          },
-        ]
-      );
+      const idToken = await requestGoogleIdToken();
+      if (!idToken) {
+        setLinkingState({ method: null, loading: false, error: null });
+        return;
+      }
 
-      // Example flow when integrated:
-      // const { idToken } = await GoogleSignin.signIn();
-      // await linkGoogleAccount(idToken);
-      // Alert.alert('Success', 'Google account linked successfully');
-      // await refreshSecurityWarning(); // Refresh banner state
-    } catch (error: any) {
-      const errorMessage = error?.message || 'Failed to link Google account';
+      await linkGoogleAccount(idToken);
+      await refreshSecurityWarning();
+      setLinkingState({ method: null, loading: false, error: null });
+      Alert.alert('Success', 'Google account linked successfully.');
+    } catch (error: unknown) {
+      const errorMessage =
+        error instanceof Error ? error.message : 'Failed to link Google account';
       setLinkingState({ method: 'google', loading: false, error: errorMessage });
       Alert.alert('Error', errorMessage);
     }
   };
 
+  const handleResendEmailVerification = async () => {
+    authTrace('secure account resend verification button pressed');
+    setLinkingState({ method: 'email', loading: true, error: null });
+    try {
+      await resendEmailVerification();
+      setEmailVerificationPending(true);
+      setVerificationStatusError(null);
+      setLinkingState({ method: null, loading: false, error: null });
+      authTrace('secure account verification resend succeeded');
+      Alert.alert('Verification email sent', 'Check your inbox for the new verification link.');
+    } catch (error: unknown) {
+      authTrace('secure account verification resend failed', authTraceError(error));
+      const errorMessage =
+        error instanceof Error ? error.message : 'Failed to resend verification email.';
+      setLinkingState({ method: 'email', loading: false, error: errorMessage });
+      Alert.alert('Error', errorMessage);
+    }
+  };
+
   const handleLinkEmail = async () => {
+    authTrace('secure account email link button pressed');
+
     // Validation
     if (!email || !password) {
+      authTrace('secure account email link validation failed', { reason: 'missing_fields' });
       Alert.alert('Error', 'Please enter both email and password');
       return;
     }
 
     if (password.length < 8) {
+      authTrace('secure account email link validation failed', {
+        reason: 'password_too_short',
+      });
       Alert.alert('Error', 'Password must be at least 8 characters');
       return;
     }
 
     if (password !== confirmPassword) {
+      authTrace('secure account email link validation failed', {
+        reason: 'password_mismatch',
+      });
       Alert.alert('Error', 'Passwords do not match');
       return;
     }
@@ -108,35 +172,41 @@ export default function SecureAccountScreen() {
 
     try {
       await linkEmailAccount(email, password);
-
+      setEmailVerificationPending(true);
+      setVerificationStatusError(null);
+      setShowEmailForm(false);
+      setEmail('');
+      setPassword('');
+      setConfirmPassword('');
+      setLinkingState({ method: null, loading: false, error: null });
+      authTrace('secure account email link flow succeeded');
       Alert.alert(
-        'Verification Email Sent',
-        'Please check your email to verify your address. Your email will count as a recovery method after verification.',
-        [
-          {
-            text: 'OK',
-            onPress: () => {
-              setShowEmailForm(false);
-              setEmail('');
-              setPassword('');
-              setConfirmPassword('');
-              setLinkingState({ method: null, loading: false, error: null });
-              // Note: Banner will update after email verification, not immediately
-            },
-          },
-        ]
+        'Check your email',
+        'We sent a verification link. Open it to enable email and password account recovery.',
       );
-    } catch (error: any) {
-      const errorMessage = error?.message || 'Failed to link email';
+    } catch (error: unknown) {
+      authTrace('secure account email link flow failed', authTraceError(error));
+      const errorMessage = error instanceof Error ? error.message : 'Failed to link email';
       setLinkingState({ method: 'email', loading: false, error: errorMessage });
+      await refreshEmailVerificationStatus();
 
-      // Check for conflict error (email already linked to another account)
-      if (error?.statusCode === 409) {
-        Alert.alert(
-          'Email Already Used',
-          'This email is already linked to another account. Please restore that account instead.',
-          [{ text: 'OK' }]
-        );
+      const currentAccountAlreadyLinked =
+        error instanceof ApiError &&
+        error.message.toLowerCase().includes('this account already has an email address linked');
+      if (error instanceof ApiError && error.statusCode === 409) {
+        if (currentAccountAlreadyLinked) {
+          Alert.alert(
+            'Email Already Linked',
+            'This email is already linked to this account. Check the verification status below and use Resend Verification Email if it is still pending.',
+            [{ text: 'OK' }],
+          );
+        } else {
+          Alert.alert(
+            'Email Already Used',
+            'This email is linked to another account. Restore that account instead.',
+            [{ text: 'OK' }],
+          );
+        }
       } else {
         Alert.alert('Error', errorMessage);
       }
@@ -154,8 +224,9 @@ export default function SecureAccountScreen() {
       
       // Refresh security warning state immediately
       await refreshSecurityWarning();
-    } catch (error: any) {
-      const errorMessage = error?.message || 'Failed to generate recovery code';
+    } catch (error: unknown) {
+      const errorMessage =
+        error instanceof Error ? error.message : 'Failed to generate recovery code';
       setLinkingState({ method: 'code', loading: false, error: errorMessage });
       Alert.alert('Error', errorMessage);
     }
@@ -262,7 +333,9 @@ export default function SecureAccountScreen() {
         </View>
         <TouchableOpacity
           style={[styles.button, styles.primaryButton]}
-          onPress={handleLinkGoogle}
+          onPress={() => {
+            void handleLinkGoogle();
+          }}
           disabled={linkingState.loading && linkingState.method === 'google'}
         >
           {linkingState.loading && linkingState.method === 'google' ? (
@@ -355,7 +428,9 @@ export default function SecureAccountScreen() {
 
               <TouchableOpacity
                 style={[styles.button, styles.primaryButton, styles.halfButton]}
-                onPress={handleLinkEmail}
+                onPress={() => {
+                  void handleLinkEmail();
+                }}
                 disabled={linkingState.loading && linkingState.method === 'email'}
               >
                 {linkingState.loading && linkingState.method === 'email' ? (
@@ -371,6 +446,36 @@ export default function SecureAccountScreen() {
             </Text>
           </View>
         )}
+
+        {verificationStatusLoading ? (
+          <Text style={styles.helpText}>Checking email verification status…</Text>
+        ) : verificationStatusError ? (
+          <View>
+            <Text style={styles.helpText}>{verificationStatusError}</Text>
+            <TouchableOpacity onPress={() => void refreshEmailVerificationStatus()}>
+              <Text style={styles.linkText}>Try again</Text>
+            </TouchableOpacity>
+          </View>
+        ) : emailVerificationPending ? (
+          <View>
+            <Text style={styles.helpText}>
+              Verification is pending. Open the link in your email to enable account recovery.
+            </Text>
+            <TouchableOpacity
+              style={[styles.button, styles.secondaryButton]}
+              onPress={() => void handleResendEmailVerification()}
+              disabled={linkingState.loading && linkingState.method === 'email'}
+            >
+              {linkingState.loading && linkingState.method === 'email' ? (
+                <ActivityIndicator color="#333" />
+              ) : (
+                <Text style={[styles.buttonText, styles.secondaryButtonText]}>
+                  Resend Verification Email
+                </Text>
+              )}
+            </TouchableOpacity>
+          </View>
+        ) : null}
       </View>
 
       {/* Recovery Code Option */}
@@ -386,7 +491,9 @@ export default function SecureAccountScreen() {
         </View>
         <TouchableOpacity
           style={[styles.button, styles.primaryButton]}
-          onPress={handleGenerateRecoveryCode}
+          onPress={() => {
+            void handleGenerateRecoveryCode();
+          }}
           disabled={linkingState.loading && linkingState.method === 'code'}
         >
           {linkingState.loading && linkingState.method === 'code' ? (
@@ -410,7 +517,11 @@ export default function SecureAccountScreen() {
       {/* Privacy Policy link */}
       <TouchableOpacity
         style={styles.privacyLink}
-        onPress={() => Linking.openURL(`${process.env.EXPO_PUBLIC_SITE_URL ?? 'https://tapsync-eosin.vercel.app'}/privacy`)}
+        onPress={() => {
+          void Linking.openURL(`${SITE_URL}/privacy`).catch(() => {
+            Alert.alert('Unable to open link', 'Please try opening the Privacy Policy again.');
+          });
+        }}
         accessibilityRole="link"
         accessibilityLabel="View Privacy Policy"
       >
@@ -556,6 +667,12 @@ const styles = StyleSheet.create({
   backButtonText: {
     fontSize: 16,
     color: '#007AFF',
+  },
+  linkText: {
+    fontSize: 14,
+    color: '#007AFF',
+    textDecorationLine: 'underline',
+    marginTop: 6,
   },
   privacyLink: {
     paddingVertical: 12,

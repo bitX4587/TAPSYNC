@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Get,
   HttpCode,
   HttpStatus,
   Post,
@@ -15,6 +16,7 @@ import { LinkEmailDto } from './dto/link-email.dto.js';
 import { LinkGoogleDto } from './dto/link-google.dto.js';
 import { RefreshTokenDto } from './dto/refresh-token.dto.js';
 import { RestoreDto } from './dto/restore.dto.js';
+import { VerifyEmailDto } from './dto/verify-email.dto.js';
 import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
 
 /**
@@ -105,7 +107,7 @@ export class AuthController {
   /**
    * Links an email address and password to the currently authenticated user.
    *
-   * Hashes the password with Argon2id; sends a verification email (stub).
+   * Hashes the password with Argon2id and sends a verification email.
    * Rejects if the email is already linked to a different account.
    *
    * Requirements: 1.5, 1.6
@@ -121,6 +123,32 @@ export class AuthController {
     @Body() dto: LinkEmailDto,
   ): Promise<void> {
     return this.authService.linkEmail(req.user.userId, dto.email, dto.password);
+  }
+
+  @Post('verify-email')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ strict: { ttl: 60_000, limit: 10 } })
+  verifyEmail(@Body() dto: VerifyEmailDto): Promise<void> {
+    return this.authService.verifyEmail(dto.token);
+  }
+
+  @Get('email-verification/status')
+  @UseGuards(JwtAuthGuard)
+  @Throttle({ strict: { ttl: 60_000, limit: 10 } })
+  getEmailVerificationStatus(
+    @Req() req: { user: { userId: string; publicId: string } },
+  ): Promise<{ pending: boolean }> {
+    return this.authService.getEmailVerificationStatus(req.user.userId);
+  }
+
+  @Post('email-verification/resend')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard)
+  @Throttle({ strict: { ttl: 15 * 60_000, limit: 3 } })
+  resendEmailVerification(
+    @Req() req: { user: { userId: string; publicId: string } },
+  ): Promise<void> {
+    return this.authService.resendEmailVerification(req.user.userId);
   }
 
   /**

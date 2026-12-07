@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { plainToInstance } from 'class-transformer';
 import {
   IsBoolean,
+  IsEmail,
   IsEnum,
   IsInt,
   IsOptional,
@@ -124,6 +125,16 @@ export class EnvironmentVariables {
   @IsOptional()
   @IsUrl({ require_tld: false })
   STORAGE_CDN_URL?: string;
+
+  // ── Email verification (AWS SES) ─────────────────────────────────────────
+
+  @IsOptional()
+  @IsString()
+  SES_REGION: string = 'us-east-1';
+
+  @IsOptional()
+  @IsEmail()
+  SES_FROM_EMAIL?: string;
 }
 
 /**

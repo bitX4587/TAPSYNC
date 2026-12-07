@@ -3,12 +3,27 @@
  * Implements Requirements 1.1, 1.2, 2.1
  */
 
-import { api, tokenStorage } from '../../lib/api';
+import { ApiError, api, getApiHostForLogs, tokenStorage } from '../../lib/api';
+
+import { authTrace, authTraceError } from './auth-debug';
 
 /**
  * Response from POST /auth/anonymous
  */
 export interface AnonymousAccountResult {
+  accessToken: string;
+  refreshToken: string;
+  user: {
+    publicId: string;
+  };
+}
+
+export type RestoreCredentials =
+  | { googleIdToken: string; email?: never; password?: never; recoveryCode?: never }
+  | { email: string; password: string; googleIdToken?: never; recoveryCode?: never }
+  | { recoveryCode: string; googleIdToken?: never; email?: never; password?: never };
+
+export interface RestoreAccountResult {
   accessToken: string;
   refreshToken: string;
   user: {
@@ -26,16 +41,61 @@ export interface AnonymousAccountResult {
  * Requirements: 1.1, 1.2, 2.1, 2.2
  */
 export async function createAnonymousAccount(): Promise<AnonymousAccountResult> {
+  authTrace('anonymous account request started');
+
   // Call the API without auth (withAuth: false)
-  const result = await api.post<AnonymousAccountResult>(
-    '/auth/anonymous',
-    {},
-    { withAuth: false, autoRefresh: false }
-  );
+  let result: AnonymousAccountResult;
+  try {
+    result = await api.post<AnonymousAccountResult>(
+      '/auth/anonymous',
+      {},
+      { withAuth: false, autoRefresh: false }
+    );
+    authTrace('anonymous account response received', {
+      hasAccessToken: Boolean(result.accessToken),
+      hasRefreshToken: Boolean(result.refreshToken),
+      hasPublicId: Boolean(result.user?.publicId),
+    });
+  } catch (error) {
+    authTrace('anonymous account request failed', {
+      errorName: error instanceof Error ? error.name : typeof error,
+      statusCode: error instanceof ApiError ? error.statusCode : undefined,
+      code: error instanceof ApiError ? error.code : undefined,
+    });
+    throw error;
+  }
 
   // Store the tokens securely
-  await tokenStorage.setTokens(result.accessToken, result.refreshToken);
+  try {
+    await tokenStorage.setTokens(result.accessToken, result.refreshToken);
+    authTrace('anonymous account tokens stored');
+  } catch (error) {
+    authTrace('anonymous account token storage failed', {
+      errorName: error instanceof Error ? error.name : typeof error,
+    });
+    throw error;
+  }
 
+  return result;
+}
+
+/**
+ * Restore an account using the active session as the caller, then replace its
+ * tokens only after the API has successfully authenticated the recovery method.
+ */
+export async function restoreAccount(
+  credentials: RestoreCredentials,
+): Promise<RestoreAccountResult> {
+  authTrace('account restore request started');
+  const result = await api.post<RestoreAccountResult>('/auth/restore', credentials);
+  authTrace('account restore response received', {
+    hasAccessToken: Boolean(result.accessToken),
+    hasRefreshToken: Boolean(result.refreshToken),
+    hasPublicId: Boolean(result.user?.publicId),
+  });
+
+  await tokenStorage.setTokens(result.accessToken, result.refreshToken);
+  authTrace('restored account tokens stored');
   return result;
 }
 
@@ -50,6 +110,7 @@ export async function createAnonymousAccount(): Promise<AnonymousAccountResult> 
  */
 export async function hasExistingSession(): Promise<boolean> {
   const refreshToken = await tokenStorage.getRefreshToken();
+  authTrace('secure session lookup complete', { hasRefreshToken: refreshToken !== null });
   return refreshToken !== null;
 }
 
@@ -77,7 +138,59 @@ export async function linkGoogleAccount(idToken: string): Promise<void> {
  * Requirements: 1.5, 1.6
  */
 export async function linkEmailAccount(email: string, password: string): Promise<void> {
-  await api.post('/auth/link/email', { email, password });
+  const path = '/auth/link/email';
+  authTrace('email link request started', { apiHost: getApiHostForLogs(), path });
+  try {
+    await api.post(path, { email, password });
+    authTrace('email link request succeeded', { path });
+  } catch (error: unknown) {
+    authTrace('email link request failed', { path, ...authTraceError(error) });
+    throw error;
+  }
+}
+
+export interface EmailVerificationStatus {
+  pending: boolean;
+}
+
+export async function getEmailVerificationStatus(): Promise<EmailVerificationStatus> {
+  const path = '/auth/email-verification/status';
+  authTrace('email verification status request started', {
+    apiHost: getApiHostForLogs(),
+    path,
+  });
+  try {
+    const status = await api.get<EmailVerificationStatus>(path);
+    authTrace('email verification status request succeeded', {
+      path,
+      pending: status.pending,
+    });
+    return status;
+  } catch (error: unknown) {
+    authTrace('email verification status request failed', {
+      path,
+      ...authTraceError(error),
+    });
+    throw error;
+  }
+}
+
+export async function resendEmailVerification(): Promise<void> {
+  const path = '/auth/email-verification/resend';
+  authTrace('email verification resend request started', {
+    apiHost: getApiHostForLogs(),
+    path,
+  });
+  try {
+    await api.post(path, {});
+    authTrace('email verification resend request succeeded', { path });
+  } catch (error: unknown) {
+    authTrace('email verification resend request failed', {
+      path,
+      ...authTraceError(error),
+    });
+    throw error;
+  }
 }
 
 /**

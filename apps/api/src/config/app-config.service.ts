@@ -76,6 +76,14 @@ export class AppConfigService {
     return this.config.get('NEXT_PUBLIC_URL', { infer: true });
   }
 
+  get sesRegion(): string {
+    return this.config.get('SES_REGION', { infer: true });
+  }
+
+  get sesFromEmail(): string | undefined {
+    return this.config.get('SES_FROM_EMAIL', { infer: true });
+  }
+
   /**
    * Parsed list of allowed CORS origins.
    * The raw env value is a comma-separated string; callers receive an array.

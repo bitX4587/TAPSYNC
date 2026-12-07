@@ -3,50 +3,26 @@
  * Handles authentication, token storage, and automatic token refresh.
  */
 
-import * as SecureStore from 'expo-secure-store';
-import { triggerRefreshFailure } from '../features/auth/auth-context';
-
-// Token storage keys
-const ACCESS_TOKEN_KEY = 'tapsync_access_token';
-const REFRESH_TOKEN_KEY = 'tapsync_refresh_token';
+import { triggerRefreshFailure } from './refresh-callbacks';
+import { tokenStorage } from './token-storage';
 
 // API base URL from environment
-const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:3001';
+const apiBaseUrlValue: unknown = process.env.EXPO_PUBLIC_API_URL;
+const API_BASE_URL =
+  typeof apiBaseUrlValue === 'string' && apiBaseUrlValue.trim()
+    ? apiBaseUrlValue.trim()
+    : 'http://localhost:3001';
 
-/**
- * Token storage utilities using expo-secure-store
- */
-export const tokenStorage = {
-  async getAccessToken(): Promise<string | null> {
-    return await SecureStore.getItemAsync(ACCESS_TOKEN_KEY);
-  },
+export function getApiHostForLogs(): string {
+  try {
+    return new URL(API_BASE_URL).host;
+  } catch {
+    return 'invalid-api-url';
+  }
+}
 
-  async setAccessToken(token: string): Promise<void> {
-    await SecureStore.setItemAsync(ACCESS_TOKEN_KEY, token);
-  },
-
-  async getRefreshToken(): Promise<string | null> {
-    return await SecureStore.getItemAsync(REFRESH_TOKEN_KEY);
-  },
-
-  async setRefreshToken(token: string): Promise<void> {
-    await SecureStore.setItemAsync(REFRESH_TOKEN_KEY, token);
-  },
-
-  async setTokens(accessToken: string, refreshToken: string): Promise<void> {
-    await Promise.all([
-      SecureStore.setItemAsync(ACCESS_TOKEN_KEY, accessToken),
-      SecureStore.setItemAsync(REFRESH_TOKEN_KEY, refreshToken),
-    ]);
-  },
-
-  async clearTokens(): Promise<void> {
-    await Promise.all([
-      SecureStore.deleteItemAsync(ACCESS_TOKEN_KEY),
-      SecureStore.deleteItemAsync(REFRESH_TOKEN_KEY),
-    ]);
-  },
-};
+// Re-export tokenStorage for backward compatibility
+export { tokenStorage };
 
 /**
  * API error class for structured error handling
@@ -69,6 +45,17 @@ export class ApiError extends Error {
 interface RefreshTokenResponse {
   accessToken: string;
   refreshToken: string;
+}
+
+function isRefreshTokenResponse(value: unknown): value is RefreshTokenResponse {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'accessToken' in value &&
+    typeof value.accessToken === 'string' &&
+    'refreshToken' in value &&
+    typeof value.refreshToken === 'string'
+  );
 }
 
 /**
@@ -108,11 +95,18 @@ async function refreshAccessToken(): Promise<string> {
         // Refresh token is invalid, expired, or the family was revoked (Req 1.11).
         // `triggerRefreshFailure` clears tokens and notifies the auth context so
         // the app can redirect the user back to the entry screen.
-        await triggerRefreshFailure();
+        triggerRefreshFailure();
         throw new ApiError('Token refresh failed', response.status, 'REFRESH_FAILED');
       }
 
-      const data: RefreshTokenResponse = await response.json();
+      const data: unknown = await response.json();
+      if (!isRefreshTokenResponse(data)) {
+        throw new ApiError(
+          'Invalid token refresh response',
+          502,
+          'INVALID_REFRESH_RESPONSE',
+        );
+      }
 
       // Store new tokens
       await tokenStorage.setTokens(data.accessToken, data.refreshToken);
@@ -221,18 +215,26 @@ export async function apiRequest<T = unknown>(
 
   // Handle error responses
   if (!response.ok) {
-    const errorData = data as {
-      statusCode?: number;
-      code?: string;
-      message?: string;
-      details?: unknown;
-    };
+    const errorData =
+      typeof data === 'object' && data !== null ? data : undefined;
+    const responseMessage =
+      errorData && 'message' in errorData && typeof errorData.message === 'string'
+        ? errorData.message
+        : typeof data === 'string' && data.trim() && !data.trimStart().startsWith('<')
+          ? data.trim().slice(0, 240)
+          : undefined;
+    const responseCode =
+      errorData && 'code' in errorData && typeof errorData.code === 'string'
+        ? errorData.code
+        : undefined;
+    const responseDetails =
+      errorData && 'details' in errorData ? errorData.details : undefined;
 
     throw new ApiError(
-      errorData.message || `API request failed with status ${response.status}`,
+      responseMessage || `API request failed with status ${response.status}`,
       response.status,
-      errorData.code,
-      errorData.details,
+      responseCode,
+      responseDetails,
     );
   }
 

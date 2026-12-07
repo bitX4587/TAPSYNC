@@ -32,6 +32,7 @@ describe('validate()', () => {
       expect(result.JWT_REFRESH_EXPIRES_IN).toBe('365d');
       expect(result.NEXT_PUBLIC_URL).toBe('http://localhost:3000');
       expect(result.STORAGE_REGION).toBe('us-east-1');
+      expect(result.SES_REGION).toBe('us-east-1');
     });
 
     it('accepts overridden optional values', () => {
@@ -41,12 +42,16 @@ describe('validate()', () => {
         PORT: '8080',
         JWT_ACCESS_EXPIRES_IN: '5m',
         STORAGE_REGION: 'ap-southeast-1',
+        SES_REGION: 'ap-southeast-2',
+        SES_FROM_EMAIL: 'auth@example.com',
         STORAGE_CDN_URL: 'https://cdn.example.com',
       });
       expect(result.NODE_ENV).toBe(NodeEnv.Production);
       expect(result.PORT).toBe(8080);
       expect(result.JWT_ACCESS_EXPIRES_IN).toBe('5m');
       expect(result.STORAGE_REGION).toBe('ap-southeast-1');
+      expect(result.SES_REGION).toBe('ap-southeast-2');
+      expect(result.SES_FROM_EMAIL).toBe('auth@example.com');
       expect(result.STORAGE_CDN_URL).toBe('https://cdn.example.com');
     });
   });
@@ -111,6 +116,12 @@ describe('validate()', () => {
     it('throws when STORAGE_CDN_URL is not a valid URL', () => {
       expect(() =>
         validate({ ...VALID_ENV, STORAGE_CDN_URL: 'not a url with spaces' }),
+      ).toThrow('Environment validation failed');
+    });
+
+    it('throws when SES_FROM_EMAIL is not a valid email address', () => {
+      expect(() =>
+        validate({ ...VALID_ENV, SES_FROM_EMAIL: 'not-an-email' }),
       ).toThrow('Environment validation failed');
     });
   });

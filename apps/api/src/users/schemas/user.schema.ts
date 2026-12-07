@@ -50,6 +50,14 @@ export class User {
   @Prop({ default: false })
   declare emailVerified: boolean;
 
+  /** Hashed, single-use email verification token. Never selected by default. */
+  @Prop({ type: String, select: false, unique: true, sparse: true })
+  emailVerificationTokenHash?: string;
+
+  /** Expiration for the pending email verification token. */
+  @Prop({ type: Date, select: false })
+  emailVerificationExpiresAt?: Date;
+
   /** Argon2id hash of the Owner's password. Only present when email is linked. */
   @Prop()
   passwordHash?: string;
